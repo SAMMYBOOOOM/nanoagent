@@ -1,0 +1,20 @@
+{
+  "tasks": {
+    "extractor": {"plugin": "vc-yc-extractor", "task": "extract-companies", "input": "contract.FILL_ME"},
+    "normalizer": {"plugin": "vc-data-normalizer", "task": "normalize-records", "input": "contract.NormalizeInput"},
+    "graph": {"plugin": "vc-graph-builder", "task": "build-graph", "input": "contract.FILL_ME"},
+    "peer": {"plugin": "vc-query-evaluator", "task": "find-peers", "input": "contract.FILL_ME"},
+    "memo": {"plugin": "vc-report-generator", "task": "write-memo", "input": "contract.FILL_ME"}
+  },
+  "cases": [
+    {"task": "extractor", "case": "b2b-winter-2012-2019", "arguments": {"industry": "b2b", "season": "Winter", "year_from": 2012, "year_to": 2019}},
+    {"task": "extractor", "case": "any-season-wide", "arguments": {"industry": "b2b", "season": "any", "year_from": 2005, "year_to": 2026}},
+    {"task": "normalizer", "case": "main-5-records", "arguments": {"records": [{"company": "Stripe", "funding": "FILL_FROM_prompts.md", "batch": "FILL"}]}},
+    {"task": "graph", "case": "main-8-companies", "arguments": {"FILL": "copy the exact JSON of your Task 0 graph input from prompts.md"}},
+    {"task": "peer", "case": "amplitude-industry-analytics", "arguments": {"company": "amplitude", "via": "IN_INDUSTRY", "industry": "Analytics"}},
+    {"task": "peer", "case": "HUB-company-same-batch", "arguments": {"company": "FILL_a_company_in_a_big_batch", "via": "IN_BATCH"}},
+    {"task": "peer", "case": "HUB-company-same-city", "arguments": {"company": "FILL_a_company_in_the_most_common_city", "via": "LOCATED_IN"}},
+    {"task": "memo", "case": "gitlab-2026", "arguments": {"company": "gitlab", "as_of_year": 2026}},
+    {"task": "memo", "case": "amplitude-2026", "arguments": {"company": "amplitude", "as_of_year": 2026}}
+  ]
+}

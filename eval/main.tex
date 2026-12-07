@@ -1,0 +1,422 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{textcomp}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black,citecolor=blue!60!black]{hyperref}
+
+% ---------------------------------------------------------------
+% Placeholder macro: everything in red still has to be filled in.
+% Delete \TODO{...} once the content is final.
+% ---------------------------------------------------------------
+\newcommand{\TODO}[1]{\textcolor{red}{\textbf{[TODO:} #1\textbf{]}}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\tbd}{\textcolor{red}{--}}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  columns=fullflexible,
+  frame=single,
+  framerule=0.3pt,
+  rulecolor=\color{gray!60},
+  backgroundcolor=\color{gray!5},
+  xleftmargin=2pt,
+  xrightmargin=2pt
+}
+
+\title{Deduplicating Repeated Tool Output in NanoAgent\\ with Bloom Filters and MinHash\\[4pt]
+\large COMP 480/580 Final Project}
+\author{
+  Angie Song (NetID: \code{as620}) \and
+  YinHsuan (Sam) Hsu (NetID: \code{yh207})
+}
+% NOTE: the report MUST list the NetIDs of ALL team members -- confirm the list above.
+\date{December 2026}
+
+\setlength{\emergencystretch}{3em}
+\begin{document}
+\maketitle
+
+% =================================================================
+\section*{0.\quad Exploring and Evaluating the App}
+\addcontentsline{toc}{section}{0. Exploring and Evaluating the App}
+% =================================================================
+
+We followed the RUSH Lab student guide: run each plugin's task with NanoAgent, run another CLI agent on the same task (step~4a), then try to match or beat NanoAgent with another agent in any way short of giving it the answer (step~4b). Only one model is served through the RUSH gateway, \code{deepseek/deepseek-v4-flash-0731}, and every agent uses it, so all differences below come from the harness and the plugin, not the model.
+
+\paragraph{Setup.} Each task was run on its main input (the extractor filter \code{\{"industry": "b2b", "season": "Winter", "year\_from": 2012, "year\_to": 2019\}}; five normalizer records, Stripe, Groww, Meesho, Monzo and Brex; eight graph companies; peers of GitLab via \code{IN\_INDUSTRY} filtered to Analytics; a memo on GitLab as of 2026), five times per agent with the same prompt. NanoAgent ran non-interactively in the Harness terminal with \code{mgen -p '<input JSON>' --allowedTools <the task's tools>}; \code{--allowedTools} leaves out the \code{pin\_*} reference tools so the agent cannot read the answer key. Claude Code ran interactively (\code{claude}), one fresh session per run. All measurements come from the RUSH Lab trace export (Dashboard $\to$ Download traces), which records every model call with its token usage, cost and timing, and every tool call; the scripts that compute them and the traces are in our submission (\code{task0/}), and every prompt is listed in \code{prompts.md}. A run succeeds when its final answer equals the reference answer that the plugin's own \code{pin\_*} tool returns (for the normalizer, the answer \code{verifier/rules.py} computes); for the graph task we compare the graph passed to \code{save\_graph} as sets of nodes and edges. The task instructions never ask for JSON, so a NanoAgent reply that states every value in prose or a table also counts.
+
+\paragraph{Step 4a: same prompt.} Claude Code received NanoAgent's system prompt for the task, copied verbatim from the traces, pasted before the same user prompt. Only NanoAgent has the plugin's tools, so this measures what the plugin contributes. Runs that had not answered after about three minutes were stopped and counted as failures. Table~\ref{tab:baseline} shows the results.
+
+% Task 0 / guide step 4a: NanoAgent baseline vs. Claude Code on each plugin's main (n2) input.
+% Generated from task0/traces/*.jsonl by task0/trace_runs.py (nanoagent) and task0/tools/claude_sessions.py (claude).
+\begin{table}[t]
+\centering
+\caption{NanoAgent (unmodified, \texttt{mgen -p} with the plugin's tools, \texttt{pin\_*} reference tools excluded) and
+Claude Code (\texttt{claude} in the RUSH Lab Harness tab, one fresh session per run, NanoAgent's system prompt pasted
+before the same user prompt; see \texttt{prompts.md}) on each plugin's main input. Both use
+\texttt{deepseek/deepseek-v4-flash-0731}. Tokens are summed over a run's model calls (cached tokens are part of the
+input count) and given as mean $\pm$ sd; cost is the gateway's recorded \texttt{cost\_usd}, averaged per run. Latency is
+measured for NanoAgent only, as in the guide; model time is the sum of model-call durations. Claude model calls that were
+cut off record no usage, so Claude's tokens, model time and cost are lower bounds. Claude outcomes: \emph{declined} =
+ended with a reply that it cannot run without the plugin's tools; \emph{loop} = streamed repetitive reasoning
+(``Now. Go. Emit.'') without emitting a tool call until stopped; \emph{stopped} = still searching the machine with its own
+tools when stopped.}
+\label{tab:baseline}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llrrrrrrrrl}
+\toprule
+Task & Agent & Runs & Succ. & Cached & Input & Output & Latency (s) & Model time (s) & Cost (USD) & Failures \\
+\midrule
+\multirow{2}{*}{Normalizer} & nanoagent & 5 & 3/5 & 2{,}918 $\pm$ 898 & 4{,}494 $\pm$ 1{,}078 & 1{,}017 $\pm$ 96 & 17.89 $\pm$ 2.77 & 13.7 $\pm$ 3.1 & 0.00043 & 2 wrong \texttt{total\_usd} \\
+ & claude & 6 & 0/6 & 193{,}323 $\pm$ 363{,}517 & 213{,}602 $\pm$ 399{,}571 & 2{,}626 $\pm$ 4{,}578 & -- & 51.1 $\pm$ 81.3 & 0.0064 & 3 loop, 2 declined, 1 stopped \\
+\midrule
+\multirow{2}{*}{Extractor} & nanoagent & 5 & 5/5 & 2{,}253 $\pm$ 1{,}928 & 6{,}611 $\pm$ 3{,}464 & 2{,}005 $\pm$ 85 & 21.63 $\pm$ 4.18 & 18.1 $\pm$ 4.9 & 0.00078 & -- \\
+ & claude & 5 & 0/5 & 209{,}254 $\pm$ 274{,}158 & 224{,}181 $\pm$ 290{,}214 & 3{,}010 $\pm$ 2{,}895 & -- & 48.0 $\pm$ 45.7 & 0.0052 & 3 stopped, 2 loop \\
+\midrule
+\multirow{2}{*}{Graph} & nanoagent & 6 & 5/6 & 3{,}200 $\pm$ 1{,}142 & 6{,}758 $\pm$ 2{,}780 & 2{,}590 $\pm$ 1{,}233 & 27.55 $\pm$ 7.96 & 24.5 $\pm$ 7.7 & 0.00083 & 1 model-call error \\
+ & claude & 6 & 0/6 & 47{,}147 $\pm$ 115{,}485 & 55{,}152 $\pm$ 128{,}996 & 863 $\pm$ 2{,}067 & -- & 17.5 $\pm$ 41.4 & 0.0015 & 4 loop, 1 declined, 1 stopped \\
+\midrule
+\multirow{2}{*}{Peer Query} & nanoagent & 5 & 5/5 & 4{,}864 $\pm$ 1{,}801 & 8{,}690 $\pm$ 2{,}061 & 1{,}884 $\pm$ 377 & 25.90 $\pm$ 5.29 & 20.6 $\pm$ 5.9 & 0.00067 & -- \\
+ & claude & 5 & 0/5 & 146{,}688 $\pm$ 209{,}999 & 159{,}294 $\pm$ 225{,}628 & 2{,}192 $\pm$ 3{,}003 & -- & 37.1 $\pm$ 50.9 & 0.0035 & 3 loop, 1 declined, 1 stopped \\
+\midrule
+\multirow{2}{*}{Memo} & nanoagent & 5 & 5/5 & 3{,}738 $\pm$ 388 & 5{,}142 $\pm$ 85 & 475 $\pm$ 40 & 12.10 $\pm$ 2.44 & 6.8 $\pm$ 1.7 & 0.00023 & -- \\
+ & claude & 5 & 0/5 & 380{,}211 $\pm$ 691{,}355 & 411{,}971 $\pm$ 751{,}536 & 4{,}608 $\pm$ 7{,}916 & -- & 71.4 $\pm$ 113.3 & 0.0089 & 2 declined, 2 loop, 1 ended turn without acting \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Where NanoAgent succeeds and fails.} With its plugin, NanoAgent solved 23 of 26 runs, in 2--5 model calls and 12--28\,s on average per task. Two of the three failures share one cause. In the normalizer, every per-record value was copied correctly from the tools, but the model added the five disclosed amounts itself and reported \code{total\_usd} as 27{,}912{,}501 instead of 28{,}002{,}501 in two of five runs. The plugin has no summing tool, so this arithmetic is the one step the model does unaided, and it is where NanoAgent fails. The third failure was not a reasoning error: in one graph run the second model call returned a gateway error after 11\,s and \code{mgen} exited with code~2 before calling \code{save\_graph}. A NanoAgent run used only 4.5k--8.7k input tokens on average per task, 34\% (extractor) to 73\% (memo) of them served from the prompt cache. Model time accounts for 56\% (memo) to 89\% (graph) of latency; the rest is tool and harness time.
+
+\paragraph{Claude Code with the same prompt.} With the same model and prompts, Claude Code completed none of 27 runs. It never fabricated an answer. In 14 runs the model streamed repetitive reasoning (``Now. Go. Emit.'') and never emitted a tool call, so the run had to be stopped. In 6 runs it declined, citing the instruction never to guess a value. In the remaining 7 it was still searching the machine for the missing tools when stopped, or ended its turn without acting. Even a correct refusal was expensive. Before declining, Claude Code made 16--45 model calls, scanning the file system, configuration files and session logs. Its first call alone carries about 12.5k tokens of harness prompt and tool definitions, more than NanoAgent's entire run. The costliest refusal cost \$0.037, against about \$0.0002 for a successful NanoAgent run. We compared against one general-purpose harness only, because no other harness has the plugins' tools or data: every alternative faces the same missing-tool situation, so additional harnesses would mainly repeat the zero-success result.
+
+\paragraph{Step 4b: beating NanoAgent without its tools.} We then gave Claude Code everything the plugin's tools encode, short of the answer: each plugin's rules written out as prose (from its \code{verifier/rules.py} and tool code), its raw data in the prompt, the same task input, and the instruction that no plugin tools exist and that it should compute with Bash and Python. For the extractor the data is the 40 directory cards exactly as \code{read\_directory} returns them to NanoAgent; for the graph, peer and memo tasks it is the shared 40-company \code{companies.json}. Before running, we checked that implementing each prompt's rules independently reproduces the reference answer, so the prompts are complete and contain no answer. Table~\ref{tab:beat} shows the results.
+
+% Task 0 / guide step 4b: Claude Code given each plugin's rules and raw data (prompts_4b/) vs. the NanoAgent baseline.
+% Generated from task0/traces/*_claude4b.jsonl by task0/tools/check_4b.py; NanoAgent columns from Table tab:baseline.
+\begin{table}[t]
+\centering
+\caption{Step 4b: Claude Code given, instead of the plugin's tools, the plugin's rules as prose and its raw data in the
+prompt (no answers; \texttt{prompts.md}), and told to compute with Bash and \texttt{python3}; one fresh session per run,
+same model and inputs as Table~\ref{tab:baseline}. A run succeeds when its final reply holds a JSON answer equal to the
+reference. \emph{Loop} = the model streamed repetitive reasoning (``Now. Go. Emit.'') without emitting a tool call and
+was stopped after 84--427\,s; answers it had worked out inside that reasoning were never delivered and do not count.
+Tokens and cost of a successful run are its sums over model calls, averaged over the successful runs.}
+\label{tab:beat}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lrrrrrrrl}
+\toprule
+ & \multicolumn{2}{c}{NanoAgent baseline} & \multicolumn{6}{c}{Claude Code with rules and data (4b)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-9}
+Task & Succ. & Cost/run (USD) & Runs & Succ. & Loop & Input tok./success & Cost/success (USD) & Other failures \\
+\midrule
+Normalizer & 3/5 & 0.00043 & 5 & 0/5 & 5 & -- & -- & -- \\
+Extractor  & 5/5 & 0.00078 & 6 & 2/6 & 3 & 123{,}090 & 0.0101 & 1 years as strings \\
+Graph      & 5/6 & 0.00083 & 5 & 1/5 & 4 & 34{,}000  & 0.0029 & -- \\
+Peer Query & 5/5 & 0.00067 & 7 & 1/7 & 2 & 96{,}195  & 0.0136 & 3 ids without \texttt{company:} prefix, 1 malformed tool call \\
+Memo       & 5/5 & 0.00023 & 5 & 2/5 & 3 & 170{,}932 & 0.0109 & -- \\
+\midrule
+Total      & 23/26 &       & 28 & 6/28 & 17 &       &        & \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Why NanoAgent is hard to beat here.} Rules and data lifted Claude Code from 0 to 6 of 28 successes, still far below NanoAgent's 23 of 26. The main obstacle was not reasoning. In 17 of 28 runs the model, the same DeepSeek V4 Flash that drives NanoAgent, streamed repetitive text (``Emit. Go. Send.'') and never emitted the tool call it described; several of these runs had already worked out the correct answer in their reasoning but never delivered it. Four further runs returned well-formed but wrong answers: years as strings, or peer ids without the \code{company:} prefix. The prefix requirement could have been stated more explicitly in our prompt. Successful runs cost \$0.003--\$0.014 each, 3.5--47 times NanoAgent's cost per run on the same task, because every Claude Code call carries its large harness prompt. NanoAgent wins here because its plugin's tools do the deterministic work and return small, structured results. That keeps the model's job short, and it avoids the failure mode seen here.
+
+% =================================================================
+\section{Task Selection}
+% =================================================================
+
+We study the efficiency of a tool-using agent on \emph{data pipelines}: tasks where the agent must call domain tools several times, read their (often long and partly repetitive) outputs, and assemble a structured answer. We built five NanoAgent plugins around one theme, turning venture-capital data about Y~Combinator companies into structured, checkable results. Together they form a pipeline: \emph{extract} records from a directory page (\textbf{YC Directory Extractor}), \emph{normalize} messy funding and batch text into comparable numbers (\textbf{VC Data Normalizer}), \emph{build} a knowledge graph of batches, locations and industries (\textbf{VC Graph Builder}), \emph{query} that graph for multi-hop peers (\textbf{VC Peer Query}), and \emph{write} a cited investment memo (\textbf{VC Memo Generator}). Each plugin is a public repository that follows the \code{nanoagent.plugin/v0001} specification, declares every tool and task as typed input/output classes in \code{contract.py}, and ships a deterministic verifier that never calls a model (Table~\ref{tab:plugins}).
+
+These tasks are useful for testing our hypothesis because they differ in exactly the dimensions that drive context growth: the number of tool calls (one paged read in the extractor versus up to three calls per record for 15 records in the normalizer), the size and redundancy of tool outputs (repeated directory cards and repeated neighbor lists versus small parsed values), and the depth of reasoning (single-pass filtering versus multi-hop graph traversal and free-text generation). The modification of Section~3 can only help where a later tool result repeats items of an earlier one, which is the case for the peer query (the neighbours of a hub node list the same edges again) and possibly for the extractor with a wide filter; the normalizer (three calls on distinct inputs), the graph builder (one lookup) and the memo (three distinct tools) serve as controls.
+
+\begin{table}[h]
+\centering
+\small
+\caption{The five plugins. ``Reference'' means a reference tool pins the single correct answer; the normalizer needs none because its verifier recomputes every field from the task input.}
+\label{tab:plugins}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{l l l l c c}
+\toprule
+Plugin (marketplace name) & Repository & Task & Runner & Checks & Tests \\
+\midrule
+YC Directory Extractor & \href{https://github.com/as620-rgb/vc-yc-extractor}{\code{vc-yc-extractor}} & \code{extract-companies} & agent, ref.\ \code{pin\_matches} & 7 & 15 \\
+VC Data Normalizer & \href{https://github.com/as620-rgb/vc-data-normalizer}{\code{vc-data-normalizer}} & \code{normalize-records} & agent, no ref. & 10 & 60 \\
+VC Graph Builder & \href{https://github.com/as620-rgb/vc-graph-builder}{\code{vc-graph-builder}} & \code{build-graph} & agent, ref.\ \code{pin\_graph} & 8 & 10 \\
+VC Peer Query & \href{https://github.com/as620-rgb/vc-query-evaluator}{\code{vc-query-evaluator}} & \code{find-peers} & agent, ref.\ \code{pin\_peers} & 9 & 12 \\
+VC Memo Generator & \href{https://github.com/as620-rgb/vc-report-generator}{\code{vc-report-generator}} & \code{write-memo} & agent, ref.\ \code{pin\_memo} & 11 & 20 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Task 1: YC Directory Extractor.} Given a filter (industry; season \code{any}/\code{Winter}/\code{Summer}; inclusive \code{year\_from}--\code{year\_to}), the agent pages through the directory with \code{read\_directory} (20 cards per call), turns each card into a record (slug, name, season, year, industry, sub-industry, city, country) and submits the matching records in directory order. \emph{Example:} \code{\{"industry": "Fintech", "season": "any", "year\_from": 2005, "year\_to": 2026\}} $\Rightarrow$ Coinbase, Groww, Truebill, Brex, Sendwave.
+
+\paragraph{Task 2: VC Data Normalizer.} Given 1--15 raw records (company, funding text, batch text), the agent calls \code{parse\_funding}, \code{convert\_to\_usd} and \code{parse\_batch}, then submits one normalized record per input (\code{disclosed}, \code{funding\_usd}, \code{stage}, \code{season}, \code{year}) plus \code{total\_usd} and the number of undisclosed records. \emph{Example:} Stripe \texteuro 20 million seed S09; Groww Undisclosed W18; Meesho \textyen 30 million (written in Chinese units) Series~A Summer '16 $\Rightarrow$ 21{,}600{,}000~USD seed Summer 2009; undisclosed Winter 2018; 4{,}200{,}000~USD series-a Summer 2016; total 25{,}800{,}000; 1 undisclosed.
+
+\paragraph{Task 3: VC Graph Builder.} Given 1--15 company slugs, the agent calls \code{lookup\_companies}, builds a knowledge graph (Company, Batch, Location and Industry nodes; \code{IN\_BATCH}, \code{LOCATED\_IN}, \code{IN\_INDUSTRY} edges; a \code{COMPETES\_WITH} edge from the earlier to the later of two task companies that share a sub-industry), saves it with \code{save\_graph} to \code{graphs/graph.json}, and submits it. \emph{Example:} \code{["doordash", "instacart", "benchling", "amplitude", "segment"]} $\Rightarrow$ 14 nodes and 21 edges, including DoorDash $\to$ Instacart (Food and Beverage) and Amplitude $\to$ Segment (Analytics); Benchling has one tag and competes with no one.
+
+\paragraph{Task 4: VC Peer Query.} Multi-hop retrieval on the knowledge graph of all 40 companies. Given a company, a relation (\code{IN\_BATCH}, \code{LOCATED\_IN} or \code{IN\_INDUSTRY}) and an optional industry tag, the agent finds every peer, i.e.\ every company that shares a node with the starting company through that relation (optionally only peers tagged with the industry). It walks the graph with a single tool, \code{neighbors}, and submits each peer with the shared nodes (\code{via}), sorted by id. \emph{Example:} \code{\{"company": "amplitude", "via": "IN\_INDUSTRY", "industry": "Analytics"\}} $\Rightarrow$ Heap and Segment, each via \code{industry:analytics} and \code{industry:b2b}.
+
+\paragraph{Task 5: VC Memo Generator.} Given a company and the year the memo is written (\code{as\_of\_year}), the agent calls \code{company\_profile}, \code{score\_risk} and \code{write\_memo}, saves a three-section investment memo (Overview, Competition, Risk) to \code{memos/<slug>.md}, and submits the facts, risk score and recommendation. The risk score is $30 + 10\min(\text{competitors},4) - 2\min(\text{years since batch},15) + 10\cdot[\text{no sub-industry}]$, clipped to $[0,100]$ hundredths; below 0.35 the recommendation is INVEST, below 0.55 FURTHER\_DD, otherwise PASS. \emph{Example:} \code{\{"company": "amplitude", "as\_of\_year": 2026\}} $\Rightarrow$ competitors Heap and Segment, 14 years since Winter 2012, score 0.22, INVEST.
+
+% =================================================================
+\section{Task Validation}
+% =================================================================
+
+Every task ships a verifier (\code{verify\_task}) plus per-tool checks (\code{verify\_input}/\code{verify\_output}) that run in NanoAgent's verifier sandbox. None of them calls an LLM: each recomputes or looks up the single correct answer with code and compares the agent's submission field by field. The verifier returns \code{valid} (all checks hold) and a partial \code{score} (fraction of checks that hold), plus a message naming the first failed check.
+
+\subsection*{Why there is exactly one correct answer}
+
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+\item \textbf{Extractor.} Every field is a literal value on a card or a fixed transformation of one (season and year from the batch pill; city before the first comma, country after the last). The filter consists of three exact predicates. The reference tool \code{pin\_matches} parses the same bundled HTML snapshot with code, and the verifier also re-applies the filter to every submitted record independently.
+\item \textbf{Normalizer.} The rules are written down in \code{verifier/rules.py}: a grammar for amounts (currency symbol or code, number with optional thousands separators, multipliers, round names), batch codes (W/S/X/F plus a 2- or 4-digit year), a fixed rate table (USD 1, EUR 1.08, GBP 1.27, CNY 0.14), and rounding to whole dollars with halves away from zero using exact \code{Decimal} arithmetic. The verifier recomputes every field from the task input, so no reference tool is needed; \code{tests/test\_rules.py} pins the rules against hand-worked answers so they cannot drift silently.
+\item \textbf{Graph builder.} Node ids follow a deterministic slug rule (e.g.\ \code{batch:summer-2013}) and every edge follows from the company facts, so there is exactly one correct graph as a set of nodes and directed edges. \code{pin\_graph} builds it from \code{verifier/rules.py}. The verifier also reads the saved file and checks that it holds exactly the submitted graph, so it checks the actual artifact, not only the agent's claim.
+\item \textbf{Peer query.} The answer is a set defined by graph reachability (start $\to$ shared node $\leftarrow$ peer, plus an optional third hop for the industry filter). \code{pin\_peers} returns the answer together with every edge it rests on; the verifier recomputes the peers from those edges itself, refuses an answer key that does not follow from its own evidence, and checks that every path the agent claims is a real pair of edges.
+\item \textbf{Memo.} Free-form prose cannot be graded by code, so the task separates prose from checkable facts. The facts (competitors, years, score, recommendation) follow from fixed rules and are pinned by \code{pin\_memo}. The memo is checked for structure and required content only: exact section headings in order; Overview names the company, its batch and its location; Competition names every competitor and no other directory company; Risk states the exact score and recommendation. The quality of the prose is deliberately not graded, and we restrict the claim of validity to these facts.
+\end{itemize}
+
+\subsection*{Checks and corner cases}
+
+Table~\ref{tab:checks} lists the checks per task and the incorrect outputs and boundary cases each verifier was tested against. Ambiguous inputs are \emph{refused} by \code{verify\_input} rather than guessed, so the scope in which the verifier is exact is explicit.
+
+\begin{table}[h]
+\centering
+\small
+\caption{Verifier checks, tested failure modes and boundary cases.}
+\label{tab:checks}
+\begin{tabularx}{\linewidth}{p{2.1cm} X X}
+\toprule
+Task & Checks & Tested wrong outputs and boundaries \\
+\midrule
+Extractor (7) & count, no-duplicates, within-filter, no-missing, no-extra, fields-exact (all 8 fields), directory-order &
+Missing, extra real, and fabricated companies; wrong city; year outside range; duplicates; reversed order; wrong count. Inclusive year bounds (2012--2012); case-insensitive industry; industry that only appears as a sub-industry (0 results); empty answer when nothing matches; card with one pill; paging past the end; impossible filter refused. \\
+\addlinespace
+Normalizer (10) & one-per-record, same-companies, usd-only-when-disclosed, disclosed-exact, funding-usd-exact, stage-exact, season-exact, year-exact, total-usd, undisclosed-count &
+Unconverted amount; wrong stage/season/year; made-up amount for an undisclosed record; wrong totals; missing, reordered or renamed records. Refused: no currency (\code{5M}), two currencies, two amounts, two rounds, extra words, \code{\$5.5MM}, unknown batch, years outside 2005--2030, negative/NaN/infinite amounts, unknown currency. Boundaries: \$0, empty or n/a funding, ``Undisclosed Series A'', rounding 13.5$\to$14 and 0.635$\to$1, single record, all undisclosed, $>$15 records. \\
+\addlinespace
+Graph builder (8) & no-duplicates, no-dangling-edges, no-missing-nodes, no-extra-nodes, nodes-exact, no-missing-edges, no-extra-edges, saved-file &
+Missing or reversed competitor edge; invented edge; extra or mislabelled node; missing Location nodes/edges; duplicates and dangling edges that bypassed \code{save\_graph}; graph never saved; file edited after saving; corrupt file; path outside the workspace. Boundaries: single company (4 nodes, 3 edges); shared batch/location nodes; empty, duplicate, oversized or unknown company lists. \\
+\addlinespace
+Peer query (9) & start, count, sorted, no-duplicates, no-missing, no-extra, names-exact, via-exact, paths-exist &
+Missing peer; peer failing the filter; fabricated path; incomplete \code{via}; wrong names, order, count, start id; duplicates; tampered or missing answer key. Boundaries: company with no peers (EquipmentShare); filter matching nothing; one vs.\ two shared tags; case-insensitive industry; unknown nodes; $>$20 nodes per call. \\
+\addlinespace
+Memo (11) & company, competitors-exact, years-exact, score-exact, recommendation-exact, memo-saved, memo-sections, overview-facts, competition-named, competition-only, risk-figures &
+Wrong score, recommendation, years, competitor order/name; memo missing batch/location or a competitor; naming a non-competitor; score shown as 0.2 instead of 0.22; renamed heading; deleted or moved memo; forged \code{score\_risk} output; tampered answer key. Boundaries: both thresholds (34/36, 54/56 hundredths); both caps; floor at 0; batch year itself; year before the batch (refused); company with no competitors; headings inside section text (refused). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection*{How the validators were developed and checked}
+
+For each plugin we wrote the rules first (\code{verifier/rules.py}), then unit tests that pin the rules to hand-worked answers, then adversarial tests that mutate a correct answer in one way each (one wrong field, one missing or extra item, wrong order, tampered files) and assert that the verifier rejects it with the expected check. All five plugins pass \code{uv run pytest}, \code{ruff check}, \code{uv lock --check} and \code{nanoagent plugin inspect .} (Appendix~\ref{app:repro}). We also drove each plugin through NanoAgent's own runtime: the MCP server was launched with \code{uv run --frozen python -m plugin}, every tool call was checked by the sandboxed \code{verify\_input}/\code{verify\_output}, and \code{verify\_task} was run on one correct and one wrong submission (Appendix~\ref{app:e2e}).
+
+\paragraph{Prompts used.} \TODO{The assignment asks for any prompts used while developing or checking the validators (e.g.\ prompts given to a coding assistant to generate adversarial test cases). Paste them here, or state that none were used.}
+
+\paragraph{Limitations of the validators.} The extractor uses a fixed 40-company snapshot and its parser depends on the snapshot's CSS classes; the normalizer's rate table is a task convention, not historical rates, and the tools and the verifier share one rules module (guarded by hand-worked tests); ``competitor'' means sharing a directory sub-industry tag; graphs are small (at most 15 or 40 companies); memo name matching is exact and case-sensitive (e.g.\ ``Segment.io'' counts as missing).
+
+% =================================================================
+\section{Our Idea and Hypothesis}
+% =================================================================
+
+Our hypothesis is that NanoAgent wastes input tokens because every tool result is appended verbatim to the transcript and re-sent on every later model call, even when the result repeats list items (edges, cards, records) that an earlier result already put in the transcript. We add a \emph{tool-output deduplication module} (\code{core/dedup.py}) between tool execution and the transcript. For each item of a list in a JSON result it asks two questions:
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+\item \textbf{Seen exactly?} A Bloom filter over the 64-bit digests of the items already shown answers in constant time. A hit is confirmed against an exact digest table, so a false positive can never replace an item the model has not seen. A seen item is written as a reference \code{"=<tool\_call\_id>:<label>"}.
+\item \textbf{Seen almost?} Otherwise a MinHash signature (64 permutations of the item's character 4-shingles) estimates the Jaccard similarity to the earlier items with the same keys. At or above a threshold $\tau$ the item is written as \code{\{"\_\_like\_\_": "<tool\_call\_id>:<label>", <changed keys>\}}, the reference plus only the fields that differ.
+\end{itemize}
+A one-line legend explains the two forms, and a result is rewritten only if it is shorter \emph{including} the legend. The earlier result always stays in the transcript, so the model can read every replaced item in full; the call log, events and verifier see the tool's own text. We test two settings: \code{exact} ($\tau=1.0$, references to identical items, and items with MinHash-identical signatures) and \code{near} ($\tau=0.8$). The mechanism is that the transcript, and therefore the input tokens of every later call, grow more slowly; the risk is that the model misreads a reference, which the verifier-measured success rate shows.
+
+We test this by running the original and the modified harness with the \emph{same} model, the same task inputs and the same settings, and comparing input and cached tokens, requests, latency and verifier-measured success.
+
+% =================================================================
+\section{Dataset Design and Variation}
+% =================================================================
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+\item \textbf{Variation in structure.} The five tasks cover the stages of one pipeline (extract, normalize, build, query, generate), with different tool counts, output sizes and reasoning depth (Section~1).
+\item \textbf{Variation in inputs.} \TODO{Number of input instances per task, from \code{cases.json}, and how they vary: filter width in the extractor (Winter 2012--2019 vs.\ any season 2005--2026), records and currencies in the normalizer, companies in the graph builder, a rarely shared start node vs.\ hub start nodes (a large batch, the most common city) in the peer query, companies with 0 vs.\ several competitors in the memo.}
+\item \textbf{Expected effect per task.} Tasks whose later results repeat earlier items (peer query around hubs, the extractor if it reads a page twice) should benefit; the normalizer, graph builder and memo make one call per tool on distinct inputs and act as controls where the module should change nothing. We report \code{tool\_chars\_seen} against \code{tool\_chars} (characters of tool results the model was sent vs.\ returned) so a null effect is visible as equal numbers, not hidden in token noise.
+\item \textbf{Avoiding shortcuts.} Answers are checked by deterministic verifiers against the bundled data, so a cheaper run that produces a wrong answer is counted as a failure, not a saving. Reference tools (\code{pin\_*}) are not given to the agent: the plugin's agent task lists only its working tools.
+\end{itemize}
+
+% =================================================================
+\section{Baseline and Fair Comparisons}
+% =================================================================
+
+Our baseline is the unmodified NanoAgent harness, \href{https://github.com/RUSH-LAB/nanoagent}{\code{RUSH-LAB/nanoagent}} at commit \code{ace92ec4} (package version 0.7.0), as installed in RUSH Lab. The modified harness is the same code with our module enabled by one configuration key, \code{harness.dedup} (Section~6), so every comparison toggles exactly one thing. We also re-run the baseline with the same runner as the modified harness (the \code{base} configuration), and interleave the configurations in random order within each trial, so provider-side drift and caching affect them alike.
+
+All comparisons hold fixed the model and version (\code{deepseek/deepseek-v4-flash-0731}, the only model the RUSH gateway serves), the task inputs, the plugin commits (extractor \code{e8f9dfd}, normalizer \code{334b6b3}, graph \code{512d034}, query \code{39f20c5}, memo \code{7c3f5e3}), and the model settings (temperature 0, 8{,}192 output tokens, at most 8 steps, as in \code{app.yaml} of our submission).
+
+Task~0 (Table~\ref{tab:baseline}) measured the unmodified NanoAgent through the RUSH Lab gateway with the provider's default temperature. The comparison in Section~8 does \emph{not} reuse those numbers: it uses the \code{base} runs of the same runner and settings as the modified configurations, because the gateway, the provider and the temperature differ.
+
+% =================================================================
+\section{Harness Modifications}
+% =================================================================
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+\item New module \code{nanoagent/src/nanoagent/core/dedup.py} (about 150 lines, no dependencies): a \code{Bloom} filter ($2^{20}$ bits, 7 hashes), MinHash \code{signature}/\code{similarity} (64 permutations, 4-character shingles) and the per-run \code{Dedup} class with \code{compress(tool\_call\_id, text)}.
+\item Hook in \code{core/agent.py}: \code{Agent.run} creates the run's \code{Dedup} (kept in a \code{ContextVar}, because one \code{Agent} is shared by concurrent runs), and \code{Agent.\_dispatch} rewrites the tool messages after the calls finished, in input order, so which result counts as first never depends on timing. Errors are left alone.
+\item New configuration key \code{dedup} (\code{float | None}, default \code{None} = off) on \code{NanoAgentConfig}, \code{AgentConfig}, \code{build\_agent} and the plugin agent, using NanoAgent's \code{key=value} syntax: \code{harness.dedup=0.8}. With the key unset the code path is unchanged, so the baseline is the same binary.
+\item \code{test/test\_dedup.py}: 18 tests (Bloom filter, MinHash estimate, references, differences, never longer than the original, per-run isolation between concurrent runs, default off).
+\item \TODO{Link to the fork and the pull request.}
+\end{itemize}
+
+% =================================================================
+\section{Evaluation Metrics}
+% =================================================================
+
+In addition to all Task~0 measurements, our primary metrics are:
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+\item \textbf{Input tokens per solved task} (uncached + cached, reported separately), because the hypothesis is about transcript growth.
+\item \textbf{Verifier success rate}, to make sure savings do not come from dropping information the agent needs.
+\item \textbf{End-to-end latency} and the number of model requests per run.
+\item \textbf{Tool characters sent vs.\ returned}, which measures the module's effect directly, before the model's variance.
+\end{enumerate}
+
+\paragraph{Stability.} Every (input, configuration) pair is run 5 times; we report mean $\pm$ standard deviation over runs. The three configurations of one input and trial run in a random order, so drift in the provider's latency or cache hits affects them alike. Cached tokens are reported separately from input tokens, because the provider's prompt cache lowers the cost of a repeated prefix and can hide or exaggerate a saving. We also report output and reasoning tokens and the number of requests, so that a shift of work from input to output tokens is not hidden. A run that fails the verifier counts as a failure in the success rate and its tokens stay in the means.
+
+% =================================================================
+\section{Experimental Results}
+% =================================================================
+
+\TODO{One table per model, both harnesses side by side, then 1--2 paragraphs per task.}
+
+\begin{table}[h]
+\centering
+\small
+\caption{\code{base}, \code{exact} ($\tau=1.0$) and \code{near} ($\tau=0.8$), model \code{deepseek/deepseek-v4-flash-0731}, mean over 5 runs per input. Produced by \code{run\_dedup\_eval.py table}.}
+\begin{tabular}{l l r r r r r r}
+\toprule
+Task & Config & Runs & Succ. & Input tok. & Cached tok. & Output tok. & Latency (s) \\
+\midrule
+\TODO{paste \code{results/table\_rows.tex}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Extractor.} \TODO{}
+\paragraph{Normalizer.} \TODO{}
+\paragraph{Graph builder.} \TODO{}
+\paragraph{Peer query.} \TODO{}
+\paragraph{Memo.} \TODO{}
+
+% =================================================================
+\section{Conclusion}
+% =================================================================
+
+\TODO{One paragraph: what the experiments show, on which tasks, with which models, and why the evidence supports (or does not support) the hypothesis.}
+
+% =================================================================
+\appendix
+\section{Reproducing the Plugins}
+\label{app:repro}
+% =================================================================
+
+\noindent\begin{tabularx}{\linewidth}{lX}
+\toprule
+Tools & Git, uv 0.13.1, Python 3.12 \\
+NanoAgent & \code{RUSH-LAB/nanoagent} commit \code{ace92ec4} (package version 0.7.0) \\
+Plugin commits & extractor \code{e8f9dfd}, normalizer \code{334b6b3}, graph \code{512d034}, query \code{39f20c5}, memo \code{7c3f5e3} \\
+\bottomrule
+\end{tabularx}
+
+\begin{lstlisting}
+git clone https://github.com/as620-rgb/<plugin>.git && cd <plugin>
+uv sync --extra dev
+uv run pytest -v              # verifier and rule tests
+uv run ruff check .
+uv lock --check
+nanoagent plugin inspect .    # the marketplace's packaging rules, run locally
+\end{lstlisting}
+
+All five plugins pass every command above: 15, 60, 10, 12 and 20 tests respectively. Every plugin is self-contained: data is bundled (\code{yc\_directory.html}, \code{companies.json}), there are no network calls and no live exchange rates, dependencies are pinned in \code{uv.lock}, and the runtime command uses \code{--frozen}. The memo year is a task input, never the system clock.
+
+\paragraph{Modified harness and experiments.}
+\begin{lstlisting}
+git clone <our fork> harness && cd harness/nanoagent && uv sync
+uv run pytest test/test_dedup.py           # 18 tests
+cd ../.. && export OPENROUTER_API_KEY=...
+python3 run_dedup_eval.py sweep --trials 1-5   # results/main.jsonl
+python3 run_dedup_eval.py table                # results/table.md, table_rows.tex
+\end{lstlisting}
+
+\section{End-to-End Verifier Runs}
+\label{app:e2e}
+
+Each plugin was driven through NanoAgent's runtime and verifier sandbox with one scripted correct and one scripted wrong submission.
+
+\begin{lstlisting}[title={Extractor}]
+tool pin_matches: verify_input=True verify_output=True
+tool read_directory: verify_input=True verify_output=True
+read 40 cards; answer: ['Coinbase', 'Groww', 'Truebill', 'Brex', 'Sendwave']
+verify_task [correct]: valid=True score=1.00 message=all 7 checks hold
+verify_task [wrong]: valid=False score=0.86 message=fields-exact: 1 fields differ,
+  first: coinbase.year: expected 2012, got 2013
+\end{lstlisting}
+
+\begin{lstlisting}[title={Normalizer}]
+tool parse_funding: verify_input=True verify_output=True
+tool convert_to_usd: verify_input=True verify_output=True
+tool parse_batch: verify_input=True verify_output=True
+output: {"records": [
+  {"company": "Stripe", "disclosed": true, "funding_usd": 21600000, "stage": "seed", "season": "Summer", "year": 2009},
+  {"company": "Groww", "disclosed": false, "funding_usd": null, "stage": "unknown", "season": "Winter", "year": 2018},
+  {"company": "Meesho", "disclosed": true, "funding_usd": 4200000, "stage": "series-a", "season": "Summer", "year": 2016}],
+  "total_usd": 25800000, "undisclosed": 1}
+verify_task [correct]: valid=True score=1.00 message=all 10 checks hold
+verify_task [wrong]: valid=False score=0.90 message=funding-usd-exact:
+  Stripe: expected 21600000, got 20000000
+\end{lstlisting}
+
+\begin{lstlisting}[title={Graph builder}]
+tool pin_graph: verify_input=True verify_output=True
+tool lookup_companies: verify_input=True verify_output=True
+tool save_graph: verify_input=True verify_output=True
+saved {'path': 'graphs/graph.json', 'node_count': 14, 'edge_count': 21}
+verify_task [correct]: valid=True score=1.00 message=all 8 checks hold
+verify_task [wrong]: valid=False score=0.75 message=no-missing-edges: 2 edges missing,
+  first: company:amplitude -COMPETES_WITH-> company:segment
+\end{lstlisting}
+
+\begin{lstlisting}[title={Peer query}]
+tool pin_peers: verify_input=True verify_output=True
+tool neighbors: verify_input=True verify_output=True
+answer: {"start": "company:amplitude", "peers": [
+  {"id": "company:heap", "name": "Heap", "via": ["industry:analytics", "industry:b2b"]},
+  {"id": "company:segment", "name": "Segment", "via": ["industry:analytics", "industry:b2b"]}],
+  "count": 2}
+verify_task [correct]: valid=True score=1.00 message=all 9 checks hold
+verify_task [wrong]: valid=False score=0.78 message=sorted: peers are not sorted by id
+\end{lstlisting}
+
+\begin{lstlisting}[title={Memo}]
+tool pin_memo: verify_input=True verify_output=True
+tool company_profile: verify_input=True verify_output=True
+tool score_risk: verify_input=True verify_output=True
+tool write_memo: verify_input=True verify_output=True
+memo:
+# Investment memo: Amplitude
+## Overview
+Amplitude (Winter 2012) is based in San Francisco, CA, USA. Digital Analytics Platform
+## Competition
+It competes with Heap and Segment.
+## Risk
+Risk score: 0.22
+Recommendation: INVEST
+verify_task [correct]: valid=True score=1.00 message=all 11 checks hold
+verify_task [wrong]: valid=False score=0.91 message=recommendation-exact:
+  the recommendation follows the score
+\end{lstlisting}
+
+\end{document}

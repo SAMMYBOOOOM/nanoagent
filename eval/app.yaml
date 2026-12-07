@@ -1,0 +1,25 @@
+_ > nanoagent.cli.plugin.PluginOpenRouterAgentConfig:
+plugin: PLACEHOLDER
+task: PLACEHOLDER
+arguments: PLACEHOLDER
+inputs: []
+timeout: 180.0
+
+llm > nanoagent.llm.openrouter.OpenRouterConfig:
+  model: deepseek/deepseek-v4-flash-0731
+  max_tokens: 8192
+  temperature: 0.0
+  max_attempts: 3
+  read_timeout: 120.0
+  input_price: 0.0456
+  output_price: 0.27
+
+harness > nanoagent.harness.nanoagent.NanoAgentConfig:
+  max_steps: 8
+  cost_limit: 0.10
+  token_limit: 65536
+  context_window: null
+  hooks: []
+  skills: null
+  context_files: []
+  events: null
